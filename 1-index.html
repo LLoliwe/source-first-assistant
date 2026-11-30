@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Source-First Assistant - Pryntor's African AI product</title>
+<style>
+  body { font-family: Georgia, serif; max-width: 860px; margin: 24px auto; padding: 0 16px; color: #1a1a1a; background: #faf8f5; }
+  h1 { font-size: 24px; margin-bottom: 2px; }
+  .sub { color: #555; font-size: 14px; margin-bottom: 18px; }
+  .sources { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 12px 16px; font-size: 14px; }
+  .sources b { color: #7a2e0e; }
+  textarea { width: 100%; box-sizing: border-box; font-size: 15px; padding: 10px; border: 1px solid #bbb; border-radius: 6px; margin: 14px 0 8px; }
+  button { background: #7a2e0e; color: #fff; border: 0; border-radius: 6px; padding: 10px 22px; font-size: 15px; cursor: pointer; }
+  button:disabled { background: #b9a89f; cursor: wait; }
+  #answer { background: #fff; border-left: 4px solid #7a2e0e; padding: 12px 16px; margin-top: 16px; font-size: 15px; white-space: pre-wrap; display: none; }
+  #path { font-family: monospace; font-size: 13px; margin-top: 10px; color: #333; }
+  #log { font-family: monospace; font-size: 12px; color: #666; margin-top: 16px; white-space: pre-wrap; }
+  .foot { margin-top: 24px; font-size: 12px; color: #888; }
+</style>
+</head>
+<body>
+<h1>Source-First Assistant</h1>
+<div class="sub">Pryntor's African AI product - hybrid inference demo for #BuildHybridAI 2026. It answers only from the source documents below, cites them, and abstains when no source covers the question.</div>
+
+<div class="sources" id="srcBox"><b>Source documents (synthetic demo data):</b><br><br></div>
+
+<textarea id="q" rows="2" placeholder="Ask a question about the source documents...">How many traders in the pilot would use a voice-first stock tool?</textarea>
+<button id="ask">Ask</button>
+<button id="ask2" style="background:#555">Ask an off-source question</button>
+
+<div id="answer"></div>
+<div id="path"></div>
+<div id="log"></div>
+
+<div class="foot">Built with Firebase AI Logic (InferenceMode.PREFER_ON_DEVICE with automatic cloud fallback) and Firebase App Check (reCAPTCHA Enterprise). All source documents are synthetic demo data created for this hackathon; no real client or personal data is used.</div>
+
+<script type="module">
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-app-check.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js";
+import { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-ai.js";
+
+// firebaseConfig is served from /config.json (deployed, not committed) so no API key lives in this repo.
+const firebaseConfig = await (await fetch('config.json')).json();
+
+const SOURCES = [
+  { id: "S1", text: "Pryntor Demo Dataset (synthetic): In a 2026 pilot survey of 40 informal traders in Durban, 28 said they would use a voice-first stock record tool if it also worked offline." },
+  { id: "S2", text: "Pryntor Demo Dataset (synthetic): The pilot glossary covered 120 isiZulu and 85 Xhosa trading terms, each with an English gloss and one example sentence." },
+  { id: "S3", text: "Pryntor Demo Dataset (synthetic): In the demo delivery route network, average delivery time was 2.4 hours inside the city and 6.1 hours for outlying areas." }
+];
+
+const log = (m) => { document.getElementById("log").textContent += m + "\n"; };
+SOURCES.forEach(s => { document.getElementById("srcBox").innerHTML += `<b>[${s.id}]</b> ${s.text}<br><br>`; });
+
+// reCAPTCHA Enterprise SITE key (public by design; the matching secret stays in the Firebase console)
+const APPCHECK_SITE_KEY = '6LfpjDouAAAAACJ_94tshp0Xt0qPLqMdhZ4cjs22';
+const app = initializeApp(firebaseConfig);
+initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(APPCHECK_SITE_KEY), isTokenAutoRefreshEnabled: true });
+const ai = getAI(app, { backend: new GoogleAIBackend() });
+const model = getGenerativeModel(ai, {
+  mode: InferenceMode.PREFER_ON_DEVICE,
+  inCloudParams: { model: "gemini-3.5-flash-lite" }
+});
+
+const SYSTEM = "You are a source-first assistant. Answer ONLY from the source documents provided. Cite every fact with its source tag like [S1]. If the sources do not contain the answer, reply with exactly: 'I abstain: no source document covers this question.' Never use outside knowledge.";
+
+let deviceChecked = false;
+async function ask(question) {
+  const btn = document.getElementById("ask");
+  btn.disabled = true;
+  document.getElementById("answer").style.display = "block";
+  document.getElementById("answer").textContent = "Thinking...";
+  document.getElementById("path").textContent = "";
+  try {
+    if (!deviceChecked) {
+      deviceChecked = true;
+      const avail = (typeof LanguageModel !== "undefined") ? await LanguageModel.availability() : "no-api";
+      log("On-device model availability: " + avail + (avail === "available" ? " (will run on-device)" : " (hybrid SDK will fall back to cloud model)"));
+      if (typeof model.initializeDeviceModel === 'function') model.initializeDeviceModel((v) => log("On-device model download: " + Math.round(v * 100) + "%"));
+    }
+    const prompt = SYSTEM + "\n\nSOURCE DOCUMENTS:\n" + SOURCES.map(s => `[${s.id}] ${s.text}`).join("\n") + "\n\nQUESTION: " + question;
+    const result = await model.generateContent(prompt);
+    document.getElementById("answer").textContent = result.response.text();
+    document.getElementById("path").textContent = "Inference path used: " + (result.response.inferenceSource || "unknown");
+    log("Inference path used: " + (result.response.inferenceSource || "unknown"));
+  } catch (e) {
+    document.getElementById("answer").textContent = "Error: " + e.message;
+    log("Error: " + e.message);
+  }
+  btn.disabled = false;
+}
+
+document.getElementById("ask").addEventListener("click", () => ask(document.getElementById("q").value));
+document.getElementById("ask2").addEventListener("click", () => ask("What is the price of Bitcoin today?"));
+log("App loaded. Hybrid mode: PREFER_ON_DEVICE with cloud fallback (gemini-3.5-flash-lite).");
+</script>
+</body>
+</html>
